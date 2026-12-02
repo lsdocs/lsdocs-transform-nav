@@ -1,7 +1,8 @@
 # lsdocs-transform-nav
 
-Part of [lsdocs](https://github.com/lsdocs), a static-site generator whose
-parsers, transformers and renderers are plugins.
+Part of [lsdocs](https://github.com/lsdocs), a documentation processor
+built on an LSP-style protocol, whose parsers, transformers and renderers
+are plugins.
 
 `crates/transform-nav` (`lsdocs-transform-nav`, builtin `transform-nav`):
 each page's navigation tree (from the source directories, `nav_title`,
