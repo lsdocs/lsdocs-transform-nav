@@ -1,6 +1,6 @@
 [package]
 name = "lsdocs-transform-nav"
-description = "First-party site navigation transformer plugin."
+description = "First-party site navigation plugin."
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 lsdocs-plugin-sdk.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

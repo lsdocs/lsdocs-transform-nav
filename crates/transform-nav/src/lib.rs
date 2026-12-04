@@ -1,9 +1,11 @@
-//! First-party site navigation transformer.
+//! First-party site navigation plugin.
 //!
-//! The collect pass records each document's title and navigation settings;
-//! the apply pass gives every document a `nav` metadata entry describing the
-//! whole site from that page's point of view, which page templates turn into
-//! a sidebar and previous/next links:
+//! Three hooks, in stage `decorate`: `entries` records each document's
+//! title and navigation settings (export `nav-entries`); `tree` builds the
+//! site's navigation tree from them once (export `nav-tree`); `apply` gives
+//! every document a `nav` metadata entry describing that tree from the
+//! page's point of view, which page templates turn into a sidebar and
+//! previous/next links:
 //!
 //! ```json
 //! {
@@ -40,128 +42,229 @@
 //! | `nav_exclude` | `true` leaves the page out of the navigation. |
 //! | `nav_children` | The pages below this one, in order: source paths relative to it, or to the source directory with a leading `/`. |
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use lsdocs_plugin_sdk::protocol::{
-    ParseTransformEachParams, ParseTransformEachResult, RenderTransformEachParams,
-    RenderTransformEachResult,
+use lsdocs_plugin_sdk::doctree::Document;
+use lsdocs_plugin_sdk::hooks::{
+    DocumentOutput, Hook, InspectDocument, PerDocument, ProjectOutput, RunProject, Whole,
 };
-use lsdocs_plugin_sdk::{Context, Plugin, PluginResult, Transformer, relative_path};
+use lsdocs_plugin_sdk::protocol::Stage;
+use lsdocs_plugin_sdk::{Context, Plugin, PluginResult, relative_path};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+
+/// Each document's navigation settings, written by `entries`.
+const NAV_ENTRIES: PerDocument<Entry> = PerDocument::new("nav-entries");
+
+/// The site's navigation tree, written by `tree`.
+const NAV_TREE: Whole<Tree> = Whole::new("nav-tree");
 
 /// The plugin, as registered with the host.
 pub fn plugin() -> Plugin {
     Plugin::new("transform-nav", env!("CARGO_PKG_VERSION"))
-        .transformer(Nav)
+        .hook(
+            // The page's title (`nav_title`, else `title`, else its first
+            // heading) and navigation settings.
+            Hook::document("entries", Stage::Decorate)
+                .reads_metadata(&[
+                    "nav_title",
+                    "title",
+                    "nav_order",
+                    "nav_exclude",
+                    "nav_children",
+                ])
+                .writes_export(&NAV_ENTRIES),
+            Entries,
+        )
+        .hook(
+            Hook::project("tree", Stage::Decorate)
+                .reads_export(&NAV_ENTRIES)
+                .writes_export(&NAV_TREE),
+            BuildTree,
+        )
+        .hook(
+            Hook::document("apply", Stage::Decorate)
+                .reads_export(&NAV_TREE)
+                .writes_metadata(&["nav"]),
+            Apply,
+        )
         .cacheable()
 }
 
-/// The navigation transformer.
+/// One document's navigation settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Entry {
+    /// `nav_title`, else the page title, else the source path.
+    title: String,
+    /// `nav_order`, if it is a number.
+    order: Option<f64>,
+    /// `nav_exclude`.
+    exclude: bool,
+    /// `nav_children` as source paths, if it is a list.
+    children: Option<Vec<String>>,
+}
+
+/// The navigation tree, the same from every page.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Tree {
+    /// The site's root `index` page, which leads.
+    home: Option<Item>,
+    /// The items after it.
+    items: Vec<Item>,
+}
+
+/// An item of the tree: a page, or a directory without an `index` page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Item {
+    title: String,
+    /// The page's source path; none for a directory without an `index`.
+    source: Option<String>,
+    /// A directory: open when it holds the current page, even without
+    /// children. Other items are open only if they have children.
+    section: bool,
+    children: Vec<Item>,
+}
+
+/// Collects each document's [`Entry`].
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Nav;
+pub struct Entries;
 
-impl Transformer for Nav {
-    const READS: bool = true;
-
-    async fn read(
+impl InspectDocument for Entries {
+    async fn run(
         &self,
-        params: ParseTransformEachParams,
+        doc: &Document,
+        out: &mut DocumentOutput,
         _ctx: &Context,
-    ) -> PluginResult<ParseTransformEachResult> {
-        let doc = &params.document;
+    ) -> PluginResult<()> {
         let meta = |key: &str| doc.metadata.get(key);
         let title = meta("nav_title")
             .and_then(Value::as_str)
             .map(str::to_owned)
             .or_else(|| doc.title())
             .unwrap_or_else(|| doc.source.clone());
-        Ok(ParseTransformEachResult {
-            data: json!({
-                "title": title,
-                "order": meta("nav_order").filter(|v| v.is_number()),
-                "exclude": meta("nav_exclude").and_then(Value::as_bool).unwrap_or(false),
-                "children": meta("nav_children")
-                    .and_then(Value::as_array)
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(Value::as_str)
-                            .map(|path| absolute(&doc.source, path))
-                            .collect::<Vec<_>>()
-                    }),
+        let entry = Entry {
+            title,
+            order: meta("nav_order").and_then(Value::as_f64),
+            exclude: meta("nav_exclude")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            children: meta("nav_children").and_then(Value::as_array).map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(|path| absolute(&doc.source, path))
+                    .collect()
             }),
-            diagnostics: vec![],
-            dependencies: vec![],
-        })
+        };
+        out.export(&NAV_ENTRIES, entry)
     }
+}
 
-    async fn apply(
-        &self,
-        params: RenderTransformEachParams,
-        _ctx: &Context,
-    ) -> PluginResult<RenderTransformEachResult> {
-        let mut document = params.document;
-        let pages = params
-            .collected
-            .as_object()
-            .map(|pages| {
-                pages
-                    .iter()
-                    .filter(|(_, page)| page["exclude"] != true)
-                    .map(|(source, page)| Page {
-                        source,
-                        title: page["title"].as_str().unwrap_or(source),
-                        order: page["order"].as_f64(),
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let tree = Section::build(&pages);
-        let listed = tree.index.and_then(|home| {
-            let collected = params.collected.as_object()?;
-            let children = collected.get(home.source)?["children"].as_array()?;
-            (!children.is_empty()).then_some(home)
-        });
-        let mut items = match (listed, params.collected.as_object()) {
-            (Some(home), Some(collected)) => {
-                let by_source: BTreeMap<&str, &Page> =
-                    pages.iter().map(|p| (p.source, p)).collect();
-                let mut seen = std::collections::BTreeSet::from([home.source]);
-                listed_items(
-                    home.source,
-                    collected,
-                    &by_source,
-                    &document.source,
-                    &mut seen,
-                )
-            }
-            _ => tree.items(&document.source),
-        };
-        // The root index page leads, as the site's home.
-        if let Some(home) = &tree.index {
-            items.insert(0, home.item(&document.source));
-        }
-        let mut flat = Vec::new();
-        flatten(&items, &mut flat);
-        let at = flat.iter().position(|item| item["current"] == true);
-        let neighbor = |i: Option<usize>| {
-            i.and_then(|i| flat.get(i))
-                .map(|item| {
-                    json!({"title": item["title"], "url": item["url"], "source": item["source"]})
-                })
-                .unwrap_or(Value::Null)
-        };
-        let nav = json!({
-            "items": items,
-            "prev": neighbor(at.and_then(|i| i.checked_sub(1))),
-            "next": neighbor(at.map(|i| i + 1)),
-        });
-        document.metadata.insert("nav".into(), nav);
-        Ok(RenderTransformEachResult {
-            document,
-            diagnostics: vec![],
-            dependencies: vec![],
-        })
+/// Builds the [`Tree`] from every document's [`Entry`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BuildTree;
+
+impl RunProject for BuildTree {
+    async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+        let entries = ctx.read(&NAV_ENTRIES)?;
+        out.export(&NAV_TREE, tree(&entries))
     }
+}
+
+/// Gives each document its `nav` metadata entry.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Apply;
+
+impl InspectDocument for Apply {
+    async fn run(
+        &self,
+        doc: &Document,
+        out: &mut DocumentOutput,
+        ctx: &Context,
+    ) -> PluginResult<()> {
+        let tree = ctx.read(&NAV_TREE)?;
+        out.set_metadata("nav", nav(&tree, &doc.source))
+    }
+}
+
+/// The tree of the pages in `entries`.
+fn tree(entries: &BTreeMap<String, Entry>) -> Tree {
+    let pages = entries
+        .iter()
+        .filter(|(_, entry)| !entry.exclude)
+        .map(|(source, entry)| Page {
+            source,
+            title: &entry.title,
+            order: entry.order,
+        })
+        .collect::<Vec<_>>();
+    let root = Section::build(&pages);
+    let listed = root.index.filter(|home| {
+        entries
+            .get(home.source)
+            .and_then(|entry| entry.children.as_ref())
+            .is_some_and(|children| !children.is_empty())
+    });
+    let items = match listed {
+        Some(home) => {
+            let by_source: BTreeMap<&str, &Page> = pages.iter().map(|p| (p.source, p)).collect();
+            let mut seen = BTreeSet::from([home.source]);
+            listed_items(home.source, entries, &by_source, &mut seen)
+        }
+        None => root.items(),
+    };
+    Tree {
+        home: root.index.map(|home| home.item()),
+        items,
+    }
+}
+
+/// The `nav` metadata entry of the page `from`.
+fn nav(tree: &Tree, from: &str) -> Value {
+    let mut items: Vec<Value> = tree.items.iter().map(|item| render(item, from)).collect();
+    // The root index page leads, as the site's home.
+    if let Some(home) = &tree.home {
+        items.insert(0, render(home, from));
+    }
+    let mut flat = Vec::new();
+    flatten(&items, &mut flat);
+    let at = flat.iter().position(|item| item["current"] == true);
+    let neighbor = |i: Option<usize>| {
+        i.and_then(|i| flat.get(i))
+            .map(|item| json!({"title": item["title"], "url": item["url"], "source": item["source"]}))
+            .unwrap_or(Value::Null)
+    };
+    json!({
+        "items": items,
+        "prev": neighbor(at.and_then(|i| i.checked_sub(1))),
+        "next": neighbor(at.map(|i| i + 1)),
+    })
+}
+
+/// The navigation item of `item`, seen from the page `from`.
+fn render(item: &Item, from: &str) -> Value {
+    let mut map = Map::new();
+    map.insert("title".into(), json!(item.title));
+    if let Some(source) = &item.source {
+        map.insert("url".into(), json!(relative_path(from, source)));
+        map.insert("source".into(), json!(source));
+        if source == from {
+            map.insert("current".into(), json!(true));
+        }
+    }
+    let children: Vec<Value> = item
+        .children
+        .iter()
+        .map(|child| render(child, from))
+        .collect();
+    if item.section || !children.is_empty() {
+        if map.contains_key("current") || children.iter().any(contains_current) {
+            map.insert("open".into(), json!(true));
+        }
+        if !children.is_empty() {
+            map.insert("children".into(), Value::Array(children));
+        }
+    }
+    Value::Object(map)
 }
 
 /// A document as the navigation sees it.
@@ -173,16 +276,14 @@ struct Page<'a> {
 }
 
 impl Page<'_> {
-    /// The page's navigation item, seen from the page `from`.
-    fn item(&self, from: &str) -> Value {
-        let mut item = Map::new();
-        item.insert("title".into(), json!(self.title));
-        item.insert("url".into(), json!(relative_path(from, self.source)));
-        item.insert("source".into(), json!(self.source));
-        if self.source == from {
-            item.insert("current".into(), json!(true));
+    /// The page's tree item, without children.
+    fn item(&self) -> Item {
+        Item {
+            title: self.title.to_owned(),
+            source: Some(self.source.to_owned()),
+            section: false,
+            children: Vec::new(),
         }
-        Value::Object(item)
     }
 }
 
@@ -221,31 +322,30 @@ impl<'a> Section<'a> {
         self.index.and_then(|p| p.order)
     }
 
-    /// The section's child items, sorted, seen from the page `from`.
-    fn items(&self, from: &str) -> Vec<Value> {
+    /// The section's child items, sorted.
+    fn items(&self) -> Vec<Item> {
         // (order, file or directory name, item)
-        let mut entries: Vec<(Option<f64>, &str, Value)> = Vec::new();
+        let mut entries: Vec<(Option<f64>, &str, Item)> = Vec::new();
         for page in &self.pages {
             let name = page.source.rsplit('/').next().unwrap_or(page.source);
-            entries.push((page.order, name, page.item(from)));
+            entries.push((page.order, name, page.item()));
         }
         for (name, dir) in &self.dirs {
-            let children = dir.items(from);
+            let children = dir.items();
             if children.is_empty() && dir.index.is_none() {
                 continue;
             }
             let mut item = match &dir.index {
-                Some(index) => index.item(from),
-                None => json!({ "title": pretty(name) }),
+                Some(index) => index.item(),
+                None => Item {
+                    title: pretty(name),
+                    source: None,
+                    section: false,
+                    children: Vec::new(),
+                },
             };
-            if let Some(map) = item.as_object_mut() {
-                if map.contains_key("current") || children.iter().any(contains_current) {
-                    map.insert("open".into(), json!(true));
-                }
-                if !children.is_empty() {
-                    map.insert("children".into(), Value::Array(children));
-                }
-            }
+            item.section = true;
+            item.children = children;
             entries.push((dir.order(), name, item));
         }
         entries.sort_by(|a, b| {
@@ -262,41 +362,28 @@ impl<'a> Section<'a> {
 }
 
 /// The items of the pages `parent` lists in `nav_children`, each with the
-/// pages it lists below it, seen from the page `from`. A page is listed
-/// once, where it is first named.
+/// pages it lists below it. A page is listed once, where it is first
+/// named.
 fn listed_items<'a>(
     parent: &str,
-    collected: &'a Map<String, Value>,
+    entries: &'a BTreeMap<String, Entry>,
     pages: &BTreeMap<&'a str, &Page<'a>>,
-    from: &str,
-    seen: &mut std::collections::BTreeSet<&'a str>,
-) -> Vec<Value> {
+    seen: &mut BTreeSet<&'a str>,
+) -> Vec<Item> {
     let mut items = Vec::new();
-    let children = collected
+    let children = entries
         .get(parent)
-        .and_then(|p| p["children"].as_array())
-        .cloned()
+        .and_then(|entry| entry.children.as_deref())
         .unwrap_or_default();
     for child in children {
-        let Some(child) = child.as_str() else {
-            continue;
-        };
-        let Some((&source, page)) = pages.get_key_value(child) else {
+        let Some((&source, page)) = pages.get_key_value(child.as_str()) else {
             continue;
         };
         if !seen.insert(source) {
             continue;
         }
-        let below = listed_items(source, collected, pages, from, seen);
-        let mut item = page.item(from);
-        if let Some(map) = item.as_object_mut()
-            && !below.is_empty()
-        {
-            if map.contains_key("current") || below.iter().any(contains_current) {
-                map.insert("open".into(), json!(true));
-            }
-            map.insert("children".into(), Value::Array(below));
-        }
+        let mut item = page.item();
+        item.children = listed_items(source, entries, pages, seen);
         items.push(item);
     }
     items
@@ -390,6 +477,46 @@ mod tests {
                 outline(children, depth + 1, out);
             }
         }
+    }
+
+    /// The declaration as written down in the PR description: a later change
+    /// shows as a diff here.
+    #[test]
+    fn declares_hooks() {
+        let caps = plugin().capabilities();
+        assert_eq!(
+            serde_json::to_value(&caps.hooks).unwrap(),
+            json!([
+                {
+                    "id": "entries",
+                    "scope": "document",
+                    "stage": "decorate",
+                    "reads": [
+                        { "metadata": "nav_title" },
+                        { "metadata": "title" },
+                        { "metadata": "nav_order" },
+                        { "metadata": "nav_exclude" },
+                        { "metadata": "nav_children" },
+                    ],
+                    "writes": [{ "export": "nav-entries" }],
+                },
+                {
+                    "id": "tree",
+                    "scope": "project",
+                    "stage": "decorate",
+                    "reads": [{ "export": "nav-entries" }],
+                    "writes": [{ "export": "nav-tree" }],
+                },
+                {
+                    "id": "apply",
+                    "scope": "document",
+                    "stage": "decorate",
+                    "reads": [{ "export": "nav-tree" }],
+                    "writes": [{ "metadata": "nav" }],
+                },
+            ])
+        );
+        assert_eq!(caps.defines, Default::default());
     }
 
     #[tokio::test]
