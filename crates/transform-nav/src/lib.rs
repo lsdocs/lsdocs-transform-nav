@@ -64,7 +64,8 @@ pub fn plugin() -> Plugin {
     Plugin::new("transform-nav", env!("CARGO_PKG_VERSION"))
         .hook(
             // The page's title (`nav_title`, else `title`, else its first
-            // heading) and navigation settings.
+            // heading) and navigation settings. Reads `documents` so pages
+            // other plugins generate (e.g. a genindex) are covered too.
             Hook::document("entries", Stage::Decorate)
                 .reads_metadata(&[
                     "nav_title",
@@ -73,6 +74,7 @@ pub fn plugin() -> Plugin {
                     "nav_exclude",
                     "nav_children",
                 ])
+                .reads_documents()
                 .writes_export(&NAV_ENTRIES),
             Entries,
         )
@@ -85,6 +87,7 @@ pub fn plugin() -> Plugin {
         .hook(
             Hook::document("apply", Stage::Decorate)
                 .reads_export(&NAV_TREE)
+                .reads_documents()
                 .writes_metadata(&["nav"]),
             Apply,
         )
@@ -92,7 +95,7 @@ pub fn plugin() -> Plugin {
 }
 
 /// One document's navigation settings.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
     /// `nav_title`, else the page title, else the source path.
     title: String,
@@ -105,7 +108,7 @@ struct Entry {
 }
 
 /// The navigation tree, the same from every page.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Tree {
     /// The site's root `index` page, which leads.
     home: Option<Item>,
@@ -114,7 +117,7 @@ struct Tree {
 }
 
 /// An item of the tree: a page, or a directory without an `index` page.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Item {
     title: String,
     /// The page's source path; none for a directory without an `index`.
@@ -497,6 +500,7 @@ mod tests {
                         { "metadata": "nav_order" },
                         { "metadata": "nav_exclude" },
                         { "metadata": "nav_children" },
+                        { "documents": {} },
                     ],
                     "writes": [{ "export": "nav-entries" }],
                 },
@@ -511,7 +515,7 @@ mod tests {
                     "id": "apply",
                     "scope": "document",
                     "stage": "decorate",
-                    "reads": [{ "export": "nav-tree" }],
+                    "reads": [{ "export": "nav-tree" }, { "documents": {} }],
                     "writes": [{ "metadata": "nav" }],
                 },
             ])
@@ -531,9 +535,13 @@ mod tests {
             doc("reference/getting-started/cli.md", "CLI", json!({})),
             doc("secret.md", "Secret", json!({"nav_exclude": true})),
         ];
-        let out = testing::run_transform(&plugin(), &lsdocs_plugin_sdk::Setup::default(), docs)
-            .await
-            .unwrap();
+        let out = testing::run_hooks_in(
+            &plugin(),
+            &testing::context(&lsdocs_plugin_sdk::Setup::default()),
+            docs,
+        )
+        .await
+        .unwrap();
         let (install, _) = &out[3];
         let nav = &install.metadata["nav"];
         let mut lines = Vec::new();
@@ -583,9 +591,13 @@ mod tests {
             doc("ref/deep.md", "Deep", json!({})),
             doc("unlisted.md", "Unlisted", json!({})),
         ];
-        let out = testing::run_transform(&plugin(), &lsdocs_plugin_sdk::Setup::default(), docs)
-            .await
-            .unwrap();
+        let out = testing::run_hooks_in(
+            &plugin(),
+            &testing::context(&lsdocs_plugin_sdk::Setup::default()),
+            docs,
+        )
+        .await
+        .unwrap();
         let (deep, _) = &out[3];
         let mut lines = Vec::new();
         outline(&deep.metadata["nav"]["items"], 0, &mut lines);

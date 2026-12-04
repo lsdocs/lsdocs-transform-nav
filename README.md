@@ -23,10 +23,3 @@ Its settings and behavior are described in the lsdocs documentation
   documents without one, and those pages would drop out of the
   navigation. A hook unrelated to the nav that rewrites heading text is
   therefore not ordered against `entries`.
-
-## TODO
-
-- [ ] Declare reads `documents` on `entries` and `apply` once the SDK's
-  `Hook` builder can, so generated documents (sphinx-addons' `genindex`)
-  keep reaching them after sphinx-addons is ported. Today they do only
-  because sphinx-addons' legacy hooks relate to every hook.

@@ -90,7 +90,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=feat%2Fhook-api#5d3de9aabf719f334d22c1f7858f4ed5ab9c75df"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=feat%2Fhook-api#45e480a032a3b9553db42e67d10e16b73bfeb544"
 dependencies = [
  "lsdocs-protocol",
  "lsdocs-rpc",
@@ -115,7 +115,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rpc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=feat%2Fhook-api#5d3de9aabf719f334d22c1f7858f4ed5ab9c75df"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=feat%2Fhook-api#45e480a032a3b9553db42e67d10e16b73bfeb544"
 dependencies = [
  "bytes",
  "futures-util",
