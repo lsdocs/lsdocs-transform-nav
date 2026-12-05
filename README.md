@@ -6,17 +6,19 @@ are plugins.
 
 `crates/transform-nav` (`lsdocs-transform-nav`, builtin `transform-nav`):
 each page's navigation tree (from the source directories, `nav_title`,
-`nav_order`, `nav_exclude` front matter) and previous/next links, in its
-`nav` metadata.
+`nav_order`, `nav_exclude`, `nav_children` front matter) and
+previous/next links, in its `nav` metadata.
 
 Its settings and behavior are described in the lsdocs documentation
 (https://lsdocs.github.io, "transform-nav").
 
 ## Known limitations
 
-- The whole site's tree is sent with every page (see lsdocs-protocol's
-  TODO on sharing site-wide data once).
-
-## TODO
-
-- [ ] Nothing open here.
+- Each page's `nav` metadata holds the whole site's tree (the tree itself
+  is built once, by the project hook `tree`, and delivered once as the
+  export `nav-tree`).
+- The first-heading title is read by the `headings` hook, which reads
+  `heading` and the inline kinds the title text comes from (`text`,
+  `inline_code`, `image`), so it runs after the hooks that write them (or
+  `any`). A hook that changes heading text through other nodes without
+  declaring any of these kinds is not ordered against it.
