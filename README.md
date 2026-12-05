@@ -18,7 +18,7 @@ Its settings and behavior are described in the lsdocs documentation
   is built once, by the project hook `tree`, and delivered once as the
   export `nav-tree`).
 - The first-heading title is read by the `headings` hook, which reads
-  `heading` and `text`, so it runs after the hooks that write `text` (or
-  `any`). A hook that changes the text of headings while declaring only
-  other inline kinds (say, writes `inline_code` alone) is not ordered
-  against it.
+  `heading` and the inline kinds the title text comes from (`text`,
+  `inline_code`, `image`), so it runs after the hooks that write them (or
+  `any`). A hook that changes heading text through other nodes without
+  declaring any of these kinds is not ordered against it.

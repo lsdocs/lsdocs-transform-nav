@@ -85,12 +85,13 @@ pub fn plugin() -> Plugin {
         )
         .hook(
             // The text of the page's first heading, the title of a page
-            // whose metadata has none. Reading `text` relates it to every
-            // hook that changes the text inside headings (they write `text`
-            // or `any`), so it runs after them. A page with neither kind
-            // has no heading text, so the node filter loses nothing.
+            // whose metadata has none. Reading the inline kinds the text is
+            // taken from (`text`, `inline_code`, `image` alt text) relates
+            // it to every hook that changes them inside headings, so it
+            // runs after them. A page with none of these kinds has no
+            // heading text, so the node filter loses nothing.
             Hook::document("headings", Stage::Decorate)
-                .reads_nodes([Kind::Heading, Kind::Text])
+                .reads_nodes([Kind::Heading, Kind::Text, Kind::InlineCode, Kind::Image])
                 .reads_documents()
                 .writes_export(&NAV_HEADINGS),
             Headings,
@@ -556,6 +557,8 @@ mod tests {
                     "reads": [
                         { "node": "heading" },
                         { "node": "text" },
+                        { "node": "inline_code" },
+                        { "node": "image" },
                         { "documents": {} },
                     ],
                     "writes": [{ "export": "nav-headings" }],
