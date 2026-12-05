@@ -22,3 +22,6 @@ Its settings and behavior are described in the lsdocs documentation
   `inline_code`, `image`), so it runs after the hooks that write them (or
   `any`). A hook that changes heading text through other nodes without
   declaring any of these kinds is not ordered against it.
+- The exports `nav-entries`, `nav-headings` and `nav-tree` are global to
+  the project, so two configured instances of the plugin clash at
+  startup (both would write the metadata `nav` anyway).
