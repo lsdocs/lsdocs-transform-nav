@@ -1,11 +1,12 @@
 //! First-party site navigation plugin.
 //!
-//! Three hooks, in stage `decorate`: `entries` records each document's
-//! title and navigation settings (export `nav-entries`); `tree` builds the
-//! site's navigation tree from them once (export `nav-tree`); `apply` gives
-//! every document a `nav` metadata entry describing that tree from the
-//! page's point of view, which page templates turn into a sidebar and
-//! previous/next links:
+//! Four hooks, in stage `decorate`: `entries` records each document's
+//! metadata title and navigation settings (export `nav-entries`);
+//! `headings` records the text of each document's first heading (export
+//! `nav-headings`); `tree` builds the site's navigation tree from both
+//! once (export `nav-tree`); `apply` gives every document a `nav` metadata
+//! entry describing that tree from the page's point of view, which page
+//! templates turn into a sidebar and previous/next links:
 //!
 //! ```json
 //! {
@@ -44,17 +45,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use lsdocs_plugin_sdk::doctree::Document;
+use lsdocs_plugin_sdk::doctree::{Document, Node, plain_text};
 use lsdocs_plugin_sdk::hooks::{
     DocumentOutput, Hook, InspectDocument, PerDocument, ProjectOutput, RunProject, Whole,
 };
 use lsdocs_plugin_sdk::protocol::Stage;
-use lsdocs_plugin_sdk::{Context, Plugin, PluginResult, relative_path};
+use lsdocs_plugin_sdk::{Context, Kind, Plugin, PluginResult, relative_path};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 /// Each document's navigation settings, written by `entries`.
 const NAV_ENTRIES: PerDocument<Entry> = PerDocument::new("nav-entries");
+
+/// The text of each document's first heading, written by `headings`.
+const NAV_HEADINGS: PerDocument<String> = PerDocument::new("nav-headings");
 
 /// The site's navigation tree, written by `tree`.
 const NAV_TREE: Whole<Tree> = Whole::new("nav-tree");
@@ -63,9 +67,10 @@ const NAV_TREE: Whole<Tree> = Whole::new("nav-tree");
 pub fn plugin() -> Plugin {
     Plugin::new("transform-nav", env!("CARGO_PKG_VERSION"))
         .hook(
-            // The page's title (`nav_title`, else `title`, else its first
-            // heading) and navigation settings. Reads `documents` so pages
-            // other plugins generate (e.g. a genindex) are covered too.
+            // The page's metadata title (`nav_title`, else `title`) and
+            // navigation settings. Reads no node kind, so every page is
+            // sent; reads `documents` so pages other plugins generate (e.g.
+            // a genindex) are covered too.
             Hook::document("entries", Stage::Decorate)
                 .reads_metadata(&[
                     "nav_title",
@@ -79,8 +84,21 @@ pub fn plugin() -> Plugin {
             Entries,
         )
         .hook(
+            // The text of the page's first heading, the title of a page
+            // whose metadata has none. Reading `text` relates it to every
+            // hook that changes the text inside headings (they write `text`
+            // or `any`), so it runs after them. A page with neither kind
+            // has no heading text, so the node filter loses nothing.
+            Hook::document("headings", Stage::Decorate)
+                .reads_nodes([Kind::Heading, Kind::Text])
+                .reads_documents()
+                .writes_export(&NAV_HEADINGS),
+            Headings,
+        )
+        .hook(
             Hook::project("tree", Stage::Decorate)
                 .reads_export(&NAV_ENTRIES)
+                .reads_export(&NAV_HEADINGS)
                 .writes_export(&NAV_TREE),
             BuildTree,
         )
@@ -97,8 +115,9 @@ pub fn plugin() -> Plugin {
 /// One document's navigation settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
-    /// `nav_title`, else the page title, else the source path.
-    title: String,
+    /// `nav_title`, else the `title` metadata; `tree` falls back to the
+    /// first heading, then the source path.
+    title: Option<String>,
     /// `nav_order`, if it is a number.
     order: Option<f64>,
     /// `nav_exclude`.
@@ -140,11 +159,8 @@ impl InspectDocument for Entries {
         _ctx: &Context,
     ) -> PluginResult<()> {
         let meta = |key: &str| doc.metadata.get(key);
-        let title = meta("nav_title")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .or_else(|| doc.title())
-            .unwrap_or_else(|| doc.source.clone());
+        let text = |key: &str| meta(key).and_then(Value::as_str).map(str::to_owned);
+        let title = text("nav_title").or_else(|| text("title"));
         let entry = Entry {
             title,
             order: meta("nav_order").and_then(Value::as_f64),
@@ -162,13 +178,42 @@ impl InspectDocument for Entries {
     }
 }
 
-/// Builds the [`Tree`] from every document's [`Entry`].
+/// Collects the text of each document's first heading.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Headings;
+
+impl InspectDocument for Headings {
+    async fn run(
+        &self,
+        doc: &Document,
+        out: &mut DocumentOutput,
+        _ctx: &Context,
+    ) -> PluginResult<()> {
+        // As `Document::title` finds it, without the `title` metadata.
+        let heading = doc.descendants().find_map(|node| match node {
+            Node::Heading(h) => Some(plain_text(&h.children)),
+            _ => None,
+        });
+        match heading {
+            Some(text) => out.export(&NAV_HEADINGS, text),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Builds the [`Tree`] from every document's [`Entry`] and first heading.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BuildTree;
 
 impl RunProject for BuildTree {
     async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-        let entries = ctx.read(&NAV_ENTRIES)?;
+        let mut entries = (*ctx.read(&NAV_ENTRIES)?).clone();
+        let headings = ctx.read(&NAV_HEADINGS)?;
+        for (source, entry) in &mut entries {
+            if entry.title.is_none() {
+                entry.title = headings.get(source).cloned();
+            }
+        }
         out.export(&NAV_TREE, tree(&entries))
     }
 }
@@ -196,7 +241,7 @@ fn tree(entries: &BTreeMap<String, Entry>) -> Tree {
         .filter(|(_, entry)| !entry.exclude)
         .map(|(source, entry)| Page {
             source,
-            title: &entry.title,
+            title: entry.title.as_deref().unwrap_or(source),
             order: entry.order,
         })
         .collect::<Vec<_>>();
@@ -505,10 +550,21 @@ mod tests {
                     "writes": [{ "export": "nav-entries" }],
                 },
                 {
+                    "id": "headings",
+                    "scope": "document",
+                    "stage": "decorate",
+                    "reads": [
+                        { "node": "heading" },
+                        { "node": "text" },
+                        { "documents": {} },
+                    ],
+                    "writes": [{ "export": "nav-headings" }],
+                },
+                {
                     "id": "tree",
                     "scope": "project",
                     "stage": "decorate",
-                    "reads": [{ "export": "nav-entries" }],
+                    "reads": [{ "export": "nav-entries" }, { "export": "nav-headings" }],
                     "writes": [{ "export": "nav-tree" }],
                 },
                 {
@@ -612,6 +668,84 @@ mod tests {
         );
         assert_eq!(deep.metadata["nav"]["prev"]["title"], "Intro");
         assert_eq!(deep.metadata["nav"]["next"]["title"], "About");
+    }
+
+    /// The titles in the navigation, as seen from the first page.
+    async fn titles(docs: Vec<Document>) -> Vec<String> {
+        let out = testing::run_hooks_in(
+            &plugin(),
+            &testing::context(&lsdocs_plugin_sdk::Setup::default()),
+            docs,
+        )
+        .await
+        .unwrap();
+        let mut lines = Vec::new();
+        outline(&out[0].0.metadata["nav"]["items"], 0, &mut lines);
+        lines
+    }
+
+    #[tokio::test]
+    async fn pages_without_headings_keep_their_place() {
+        let mut bare = Document::new("bare.md");
+        bare.children = vec![Node::Paragraph(lsdocs_plugin_sdk::doctree::Paragraph {
+            children: vec![text("No heading here.")],
+            ..Default::default()
+        })];
+        let docs = vec![
+            doc("index.md", "Home", json!({})),
+            // No node at all: `headings` is not sent it.
+            Document::new("empty.md"),
+            // Text but no heading: `headings` exports nothing for it.
+            bare,
+            {
+                let mut d = Document::new("titled.md");
+                d.metadata.insert("title".into(), json!("From metadata"));
+                d
+            },
+        ];
+        assert_eq!(
+            titles(docs).await,
+            [
+                "Home(index.md)*",
+                "bare.md(bare.md)",
+                "empty.md(empty.md)",
+                "From metadata(titled.md)",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn titles_prefer_metadata_then_the_first_heading() {
+        let mut nested = doc("nested.md", "First", json!({}));
+        nested.children.push(Node::Heading(Heading {
+            level: 1,
+            children: vec![text("Second")],
+            ..Heading::default()
+        }));
+        let docs = vec![
+            doc("index.md", "Home", json!({})),
+            doc(
+                "a.md",
+                "Heading",
+                json!({"nav_title": "Nav", "title": "Meta"}),
+            ),
+            doc("b.md", "Heading", json!({"title": "Meta"})),
+            // A non-string `nav_title` or `title` is skipped.
+            doc("c.md", "Heading", json!({"nav_title": 3, "title": "Meta"})),
+            doc("d.md", "Heading", json!({"title": 3})),
+            nested,
+        ];
+        assert_eq!(
+            titles(docs).await,
+            [
+                "Home(index.md)*",
+                "Nav(a.md)",
+                "Meta(b.md)",
+                "Meta(c.md)",
+                "Heading(d.md)",
+                "First(nested.md)",
+            ]
+        );
     }
 
     #[test]

@@ -17,9 +17,8 @@ Its settings and behavior are described in the lsdocs documentation
 - Each page's `nav` metadata holds the whole site's tree (the tree itself
   is built once, by the project hook `tree`, and delivered once as the
   export `nav-tree`).
-- The `entries` hook falls back to a page's first heading for its title,
-  but does not declare reading `heading` (or the inline kinds in it):
-  naming a node kind in `reads` would stop the host from sending it
-  documents without one, and those pages would drop out of the
-  navigation. A hook unrelated to the nav that rewrites heading text is
-  therefore not ordered against `entries`.
+- The first-heading title is read by the `headings` hook, which reads
+  `heading` and `text`, so it runs after the hooks that write `text` (or
+  `any`). A hook that changes the text of headings while declaring only
+  other inline kinds (say, writes `inline_code` alone) is not ordered
+  against it.
