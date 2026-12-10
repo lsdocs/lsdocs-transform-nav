@@ -16,12 +16,13 @@ Its settings and behavior are described in the lsdocs documentation
 
 - Each page's `nav` metadata holds the whole site's tree (the tree itself
   is built once, by the project hook `tree`, and delivered once as the
-  export `nav-tree`).
+  collection `nav-tree`).
 - The first-heading title is read by the `headings` hook, which reads
   `heading` and the inline kinds the title text comes from (`text`,
   `inline_code`, `image`), so it runs after the hooks that write them (or
-  `any`). A hook that changes heading text through other nodes without
+  every node). A hook that changes heading text through other nodes without
   declaring any of these kinds is not ordered against it.
-- The exports `nav-entries`, `nav-headings` and `nav-tree` are global to
-  the project, so two configured instances of the plugin clash at
-  startup (both would write the metadata `nav` anyway).
+- The collections `nav-entries`, `nav-headings` and `nav-tree` are
+  global to the project: two configured instances of the plugin would
+  write to the same ones (the first entry for a page, and the first tree,
+  is used), and both would write the metadata `nav` anyway.
