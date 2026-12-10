@@ -1,10 +1,10 @@
 //! First-party site navigation plugin.
 //!
 //! Four hooks, in stage `decorate`: `entries` records each document's
-//! metadata title and navigation settings (export `nav-entries`);
-//! `headings` records the text of each document's first heading (export
-//! `nav-headings`); `tree` builds the site's navigation tree from both
-//! once (export `nav-tree`); `apply` gives every document a `nav` metadata
+//! metadata title and navigation settings (collection `nav-entries`);
+//! `headings` records the text of each document's first heading
+//! (collection `nav-headings`); `tree` builds the site's navigation tree
+//! from both once (collection `nav-tree`); `apply` gives every document a `nav` metadata
 //! entry describing that tree from the page's point of view, which page
 //! templates turn into a sidebar and previous/next links:
 //!
@@ -47,21 +47,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lsdocs_plugin_sdk::doctree::{Document, Node, plain_text};
 use lsdocs_plugin_sdk::hooks::{
-    DocumentOutput, Hook, InspectDocument, PerDocument, ProjectOutput, RunProject, Whole,
+    Collection, DocumentOutput, EntryOf, Hook, InspectDocument, ProjectOutput, RunProject,
 };
-use lsdocs_plugin_sdk::protocol::Stage;
-use lsdocs_plugin_sdk::{Context, Kind, Plugin, PluginResult, relative_path};
+use lsdocs_plugin_sdk::protocol::{CompoundShape, Field, NamedShape, Shape as WireShape, Stage};
+use lsdocs_plugin_sdk::shape::Shaped;
+use lsdocs_plugin_sdk::{Context, Kind, Plugin, PluginError, PluginResult, Shape, relative_path};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 /// Each document's navigation settings, written by `entries`.
-const NAV_ENTRIES: PerDocument<Entry> = PerDocument::new("nav-entries");
+const NAV_ENTRIES: Collection<Entry> = Collection::new("nav-entries");
 
 /// The text of each document's first heading, written by `headings`.
-const NAV_HEADINGS: PerDocument<String> = PerDocument::new("nav-headings");
+const NAV_HEADINGS: Collection<String> = Collection::new("nav-headings");
 
-/// The site's navigation tree, written by `tree`.
-const NAV_TREE: Whole<Tree> = Whole::new("nav-tree");
+/// The site's navigation tree, written once by `tree`.
+const NAV_TREE: Collection<Tree> = Collection::new("nav-tree");
 
 /// The plugin, as registered with the host.
 pub fn plugin() -> Plugin {
@@ -80,7 +81,7 @@ pub fn plugin() -> Plugin {
                     "nav_children",
                 ])
                 .reads_documents()
-                .writes_export(&NAV_ENTRIES),
+                .writes(&NAV_ENTRIES),
             Entries,
         )
         .hook(
@@ -93,19 +94,19 @@ pub fn plugin() -> Plugin {
             Hook::document("headings", Stage::Decorate)
                 .reads_nodes([Kind::Heading, Kind::Text, Kind::InlineCode, Kind::Image])
                 .reads_documents()
-                .writes_export(&NAV_HEADINGS),
+                .writes(&NAV_HEADINGS),
             Headings,
         )
         .hook(
             Hook::project("tree", Stage::Decorate)
-                .reads_export(&NAV_ENTRIES)
-                .reads_export(&NAV_HEADINGS)
-                .writes_export(&NAV_TREE),
+                .reads(&NAV_ENTRIES)
+                .reads(&NAV_HEADINGS)
+                .writes(&NAV_TREE),
             BuildTree,
         )
         .hook(
             Hook::document("apply", Stage::Decorate)
-                .reads_export(&NAV_TREE)
+                .reads(&NAV_TREE)
                 .reads_documents()
                 .writes_metadata(&["nav"]),
             Apply,
@@ -114,7 +115,7 @@ pub fn plugin() -> Plugin {
 }
 
 /// One document's navigation settings.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Shape)]
 struct Entry {
     /// `nav_title`, else the `title` metadata; `tree` falls back to the
     /// first heading, then the source path.
@@ -128,7 +129,7 @@ struct Entry {
 }
 
 /// The navigation tree, the same from every page.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Shape)]
 struct Tree {
     /// The site's root `index` page, which leads.
     home: Option<Item>,
@@ -146,6 +147,29 @@ struct Item {
     /// children. Other items are open only if they have children.
     section: bool,
     children: Vec<Item>,
+}
+
+/// `Item` is recursive, which a derived shape cannot say: its children
+/// are declared as a list of any values (each an `Item`).
+impl Shaped for Item {
+    fn shape() -> WireShape {
+        let field = |shape: WireShape| Field::Required(shape);
+        CompoundShape::Record(BTreeMap::from([
+            ("title".to_owned(), field(String::shape())),
+            (
+                "source".to_owned(),
+                Field::Optional {
+                    optional: String::shape(),
+                },
+            ),
+            ("section".to_owned(), field(bool::shape())),
+            (
+                "children".to_owned(),
+                field(CompoundShape::List(Box::new(NamedShape::Any.into())).into()),
+            ),
+        ]))
+        .into()
+    }
 }
 
 /// Collects each document's [`Entry`].
@@ -175,7 +199,7 @@ impl InspectDocument for Entries {
                     .collect()
             }),
         };
-        out.export(&NAV_ENTRIES, entry)
+        out.add(&NAV_ENTRIES, entry)
     }
 }
 
@@ -196,7 +220,7 @@ impl InspectDocument for Headings {
             _ => None,
         });
         match heading {
-            Some(text) => out.export(&NAV_HEADINGS, text),
+            Some(text) => out.add(&NAV_HEADINGS, text),
             None => Ok(()),
         }
     }
@@ -208,15 +232,28 @@ pub struct BuildTree;
 
 impl RunProject for BuildTree {
     async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-        let mut entries = (*ctx.read(&NAV_ENTRIES)?).clone();
-        let headings = ctx.read(&NAV_HEADINGS)?;
+        let headings = by_source(&ctx.entries(&NAV_HEADINGS)?);
+        let mut entries = by_source(&ctx.entries(&NAV_ENTRIES)?);
         for (source, entry) in &mut entries {
             if entry.title.is_none() {
                 entry.title = headings.get(source).cloned();
             }
         }
-        out.export(&NAV_TREE, tree(&entries))
+        out.add(&NAV_TREE, tree(&entries))
     }
+}
+
+/// A collection's entries by the document they were written for; the
+/// first one for a document wins.
+fn by_source<T: Clone>(entries: &[EntryOf<T>]) -> BTreeMap<String, T> {
+    let mut map = BTreeMap::new();
+    for entry in entries {
+        if let Some(source) = &entry.source {
+            map.entry(source.clone())
+                .or_insert_with(|| entry.value.clone());
+        }
+    }
+    map
 }
 
 /// Gives each document its `nav` metadata entry.
@@ -230,8 +267,12 @@ impl InspectDocument for Apply {
         out: &mut DocumentOutput,
         ctx: &Context,
     ) -> PluginResult<()> {
-        let tree = ctx.read(&NAV_TREE)?;
-        out.set_metadata("nav", nav(&tree, &doc.source))
+        let trees = ctx.entries(&NAV_TREE)?;
+        let tree = trees
+            .first()
+            .map(|e| &e.value)
+            .ok_or_else(|| PluginError::new("the `nav-tree` collection is empty"))?;
+        out.set_metadata("nav", nav(tree, &doc.source))
     }
 }
 
@@ -533,6 +574,29 @@ mod tests {
     #[test]
     fn declares_hooks() {
         let caps = plugin().capabilities();
+        let entries = json!({ "collection": {
+            "name": "nav-entries",
+            "shape": { "record": {
+                "title": { "optional": "string" },
+                "order": { "optional": "float" },
+                "exclude": "boolean",
+                "children": { "optional": { "list": "string" } },
+            } },
+        } });
+        let headings = json!({ "collection": { "name": "nav-headings", "shape": "string" } });
+        let item = json!({ "record": {
+            "title": "string",
+            "source": { "optional": "string" },
+            "section": "boolean",
+            "children": { "list": "any" },
+        } });
+        let tree = json!({ "collection": {
+            "name": "nav-tree",
+            "shape": { "record": {
+                "home": { "optional": item },
+                "items": { "list": item },
+            } },
+        } });
         assert_eq!(
             serde_json::to_value(&caps.hooks).unwrap(),
             json!([
@@ -548,7 +612,7 @@ mod tests {
                         { "metadata": "nav_children" },
                         { "documents": {} },
                     ],
-                    "writes": [{ "export": "nav-entries" }],
+                    "writes": [entries],
                 },
                 {
                     "id": "headings",
@@ -561,20 +625,20 @@ mod tests {
                         { "node": "image" },
                         { "documents": {} },
                     ],
-                    "writes": [{ "export": "nav-headings" }],
+                    "writes": [headings],
                 },
                 {
                     "id": "tree",
                     "scope": "project",
                     "stage": "decorate",
-                    "reads": [{ "export": "nav-entries" }, { "export": "nav-headings" }],
-                    "writes": [{ "export": "nav-tree" }],
+                    "reads": [entries, headings],
+                    "writes": [tree],
                 },
                 {
                     "id": "apply",
                     "scope": "document",
                     "stage": "decorate",
-                    "reads": [{ "export": "nav-tree" }, { "documents": {} }],
+                    "reads": [tree, { "documents": {} }],
                     "writes": [{ "metadata": "nav" }],
                 },
             ])
@@ -698,7 +762,7 @@ mod tests {
             doc("index.md", "Home", json!({})),
             // No node at all: `headings` is not sent it.
             Document::new("empty.md"),
-            // Text but no heading: `headings` exports nothing for it.
+            // Text but no heading: `headings` writes nothing for it.
             bare,
             {
                 let mut d = Document::new("titled.md");
