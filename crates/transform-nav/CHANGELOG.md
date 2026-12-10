@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/lsdocs/lsdocs-transform-nav/compare/lsdocs-transform-nav/v0.1.0...lsdocs-transform-nav/v0.2.0) - 2026-12-10
+
+### Other
+
+- [**breaking**] collections and typed syntax items ([#18](https://github.com/lsdocs/lsdocs-transform-nav/pull/18))
+- declare hooks ([#13](https://github.com/lsdocs/lsdocs-transform-nav/pull/13))
+
 ## [0.1.0](https://github.com/lsdocs/lsdocs-transform-nav/releases/tag/lsdocs-transform-nav/v0.1.0) - 2026-11-22
 
 ### Added
