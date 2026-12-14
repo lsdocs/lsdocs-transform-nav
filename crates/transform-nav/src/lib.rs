@@ -70,8 +70,7 @@ pub fn plugin() -> Plugin {
         .hook(
             // The page's metadata title (`nav_title`, else `title`) and
             // navigation settings. Reads no node kind, so every page is
-            // sent; reads `documents` so pages other plugins generate (e.g.
-            // a genindex) are covered too.
+            // sent, generated ones included.
             Hook::document("entries", Stage::Layout)
                 .reads_metadata(&[
                     "nav_title",
@@ -80,34 +79,34 @@ pub fn plugin() -> Plugin {
                     "nav_exclude",
                     "nav_children",
                 ])
-                .reads_documents()
                 .writes(&NAV_ENTRIES),
             Entries,
         )
         .hook(
             // The text of the page's first heading, the title of a page
-            // whose metadata has none. Reading the inline kinds the text is
-            // taken from (`text`, `inline_code`, `image` alt text) relates
-            // it to every hook that changes them inside headings, so it
-            // runs after them. A page with none of these kinds has no
-            // heading text, so the node filter loses nothing.
+            // whose metadata has none, taken from `text`, `inline_code` and
+            // `image` alt text. A hook that changes heading text runs
+            // before it at a lower priority. A page with none of these
+            // kinds has no heading text, so the node filter loses nothing.
             Hook::document("headings", Stage::Layout)
                 .reads_nodes([Kind::Heading, Kind::Text, Kind::InlineCode, Kind::Image])
-                .reads_documents()
                 .writes(&NAV_HEADINGS),
             Headings,
         )
         .hook(
+            // After `entries` and `headings`, whose collections it reads.
             Hook::project("tree", Stage::Layout)
+                .priority(600)
                 .reads(&NAV_ENTRIES)
                 .reads(&NAV_HEADINGS)
                 .writes(&NAV_TREE),
             BuildTree,
         )
         .hook(
+            // After `tree`, whose collection it reads.
             Hook::document("apply", Stage::Layout)
+                .priority(700)
                 .reads(&NAV_TREE)
-                .reads_documents()
                 .writes_metadata(&["nav"]),
             Apply,
         )
@@ -610,7 +609,6 @@ mod tests {
                         { "metadata": "nav_order" },
                         { "metadata": "nav_exclude" },
                         { "metadata": "nav_children" },
-                        { "documents": {} },
                     ],
                     "writes": [entries],
                 },
@@ -623,7 +621,6 @@ mod tests {
                         { "node": "text" },
                         { "node": "inline_code" },
                         { "node": "image" },
-                        { "documents": {} },
                     ],
                     "writes": [headings],
                 },
@@ -631,6 +628,7 @@ mod tests {
                     "id": "tree",
                     "scope": "project",
                     "stage": "layout",
+                    "priority": 600,
                     "reads": [entries, headings],
                     "writes": [tree],
                 },
@@ -638,7 +636,8 @@ mod tests {
                     "id": "apply",
                     "scope": "document",
                     "stage": "layout",
-                    "reads": [tree, { "documents": {} }],
+                    "priority": 700,
+                    "reads": [tree],
                     "writes": [{ "metadata": "nav" }],
                 },
             ])
