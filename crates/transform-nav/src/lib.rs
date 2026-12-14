@@ -1,6 +1,6 @@
 //! First-party site navigation plugin.
 //!
-//! Four hooks, in stage `decorate`: `entries` records each document's
+//! Four hooks, in stage `layout`: `entries` records each document's
 //! metadata title and navigation settings (collection `nav-entries`);
 //! `headings` records the text of each document's first heading
 //! (collection `nav-headings`); `tree` builds the site's navigation tree
@@ -72,7 +72,7 @@ pub fn plugin() -> Plugin {
             // navigation settings. Reads no node kind, so every page is
             // sent; reads `documents` so pages other plugins generate (e.g.
             // a genindex) are covered too.
-            Hook::document("entries", Stage::Decorate)
+            Hook::document("entries", Stage::Layout)
                 .reads_metadata(&[
                     "nav_title",
                     "title",
@@ -91,21 +91,21 @@ pub fn plugin() -> Plugin {
             // it to every hook that changes them inside headings, so it
             // runs after them. A page with none of these kinds has no
             // heading text, so the node filter loses nothing.
-            Hook::document("headings", Stage::Decorate)
+            Hook::document("headings", Stage::Layout)
                 .reads_nodes([Kind::Heading, Kind::Text, Kind::InlineCode, Kind::Image])
                 .reads_documents()
                 .writes(&NAV_HEADINGS),
             Headings,
         )
         .hook(
-            Hook::project("tree", Stage::Decorate)
+            Hook::project("tree", Stage::Layout)
                 .reads(&NAV_ENTRIES)
                 .reads(&NAV_HEADINGS)
                 .writes(&NAV_TREE),
             BuildTree,
         )
         .hook(
-            Hook::document("apply", Stage::Decorate)
+            Hook::document("apply", Stage::Layout)
                 .reads(&NAV_TREE)
                 .reads_documents()
                 .writes_metadata(&["nav"]),
@@ -603,7 +603,7 @@ mod tests {
                 {
                     "id": "entries",
                     "scope": "document",
-                    "stage": "decorate",
+                    "stage": "layout",
                     "reads": [
                         { "metadata": "nav_title" },
                         { "metadata": "title" },
@@ -617,7 +617,7 @@ mod tests {
                 {
                     "id": "headings",
                     "scope": "document",
-                    "stage": "decorate",
+                    "stage": "layout",
                     "reads": [
                         { "node": "heading" },
                         { "node": "text" },
@@ -630,14 +630,14 @@ mod tests {
                 {
                     "id": "tree",
                     "scope": "project",
-                    "stage": "decorate",
+                    "stage": "layout",
                     "reads": [entries, headings],
                     "writes": [tree],
                 },
                 {
                     "id": "apply",
                     "scope": "document",
-                    "stage": "decorate",
+                    "stage": "layout",
                     "reads": [tree, { "documents": {} }],
                     "writes": [{ "metadata": "nav" }],
                 },
