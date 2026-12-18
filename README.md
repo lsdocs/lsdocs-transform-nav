@@ -12,6 +12,23 @@ previous/next links, in its `nav` metadata.
 Its settings and behavior are described in the lsdocs documentation
 (https://lsdocs.github.io, "transform-nav").
 
+## The executable
+
+lsdocs has the plugin built in. The `lsdocs-transform-nav` executable is the same
+plugin on its own, for a version other than the one built into lsdocs:
+install it with `cargo binstall lsdocs-transform-nav`, `pip install lsdocs-transform-nav` or
+`npm install -g @lsdocs/transform-nav`, then use it in place of the
+built-in with
+
+```toml
+[[plugins]]
+name = "transform-nav"
+command = ["lsdocs-transform-nav", "run-plugin"]
+```
+
+It has no commands of its own; `--version` prints the plugin's version
+and protocol version.
+
 ## Known limitations
 
 - Each page's `nav` metadata holds the whole site's tree (the tree itself
