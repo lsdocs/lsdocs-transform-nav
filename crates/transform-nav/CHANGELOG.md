@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/lsdocs/lsdocs-transform-nav/compare/lsdocs-transform-nav/v0.1.0...lsdocs-transform-nav/v0.2.0) - 2026-12-19
+
+### Added
+
+- the lsdocs-transform-nav executable ([#21](https://github.com/lsdocs/lsdocs-transform-nav/pull/21))
+- [**breaking**] protocol 1.0-rc.5 priorities ([#20](https://github.com/lsdocs/lsdocs-transform-nav/pull/20))
+- [**breaking**] new stage names ([#19](https://github.com/lsdocs/lsdocs-transform-nav/pull/19))
+
+### Fixed
+
+- a README for the PyPI package ([#23](https://github.com/lsdocs/lsdocs-transform-nav/pull/23))
+
+### Other
+
+- [**breaking**] collections and typed syntax items ([#18](https://github.com/lsdocs/lsdocs-transform-nav/pull/18))
+- declare hooks ([#13](https://github.com/lsdocs/lsdocs-transform-nav/pull/13))
+
 ## [0.1.0](https://github.com/lsdocs/lsdocs-transform-nav/releases/tag/lsdocs-transform-nav/v0.1.0) - 2026-11-22
 
 ### Added
