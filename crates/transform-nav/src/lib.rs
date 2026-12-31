@@ -31,8 +31,12 @@
 //!
 //! If the root `index` page lists its children (`nav_children`), the tree
 //! follows those lists instead: the root's children, each page's own
-//! children below it, and pages no list names left out. `sphinx-addons`
-//! fills `nav_children` from toctrees; front matter can set it too.
+//! children below it, and pages no list names left out. An entry can also
+//! be a group, `{title: Guide, children: [install.md]}`: a title without a
+//! page for the entries it lists. A page is listed once, where it is first
+//! named, and a group left without pages is not shown. `sphinx-addons`
+//! fills `nav_children` from toctrees, their captions titling groups;
+//! front matter can set it too.
 //!
 //! Front matter:
 //!
@@ -41,7 +45,7 @@
 //! | `nav_title` | Title in the navigation, instead of the page title. |
 //! | `nav_order` | Sort key among siblings; pages without one come after, by file name. |
 //! | `nav_exclude` | `true` leaves the page out of the navigation. |
-//! | `nav_children` | The pages below this one, in order: source paths relative to it, or to the source directory with a leading `/`. |
+//! | `nav_children` | The pages below this one, in order: source paths relative to it, or to the source directory with a leading `/`; or groups, `{title, children}`. |
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -123,8 +127,25 @@ struct Entry {
     order: Option<f64>,
     /// `nav_exclude`.
     exclude: bool,
-    /// `nav_children` as source paths, if it is a list.
-    children: Option<Vec<String>>,
+    /// `nav_children`, if it is a list.
+    children: Option<Vec<Child>>,
+}
+
+/// An entry of `nav_children`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Child {
+    /// A page, by source path.
+    Page(String),
+    /// A title for some of the entries.
+    Group { title: String, children: Vec<Child> },
+}
+
+/// `Child` is recursive, which a shape cannot say.
+impl Shaped for Child {
+    fn shape() -> WireShape {
+        NamedShape::Any.into()
+    }
 }
 
 /// The navigation tree, the same from every page.
@@ -136,11 +157,13 @@ struct Tree {
     items: Vec<Item>,
 }
 
-/// An item of the tree: a page, or a directory without an `index` page.
+/// An item of the tree: a page, a directory without an `index` page, or a
+/// group.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Item {
     title: String,
-    /// The page's source path; none for a directory without an `index`.
+    /// The page's source path; none for a directory without an `index` and
+    /// for a group.
     source: Option<String>,
     /// A directory: open when it holds the current page, even without
     /// children. Other items are open only if they have children.
@@ -191,12 +214,9 @@ impl InspectDocument for Entries {
             exclude: meta("nav_exclude")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            children: meta("nav_children").and_then(Value::as_array).map(|list| {
-                list.iter()
-                    .filter_map(Value::as_str)
-                    .map(|path| absolute(&doc.source, path))
-                    .collect()
-            }),
+            children: meta("nav_children")
+                .and_then(Value::as_array)
+                .map(|list| children(&doc.source, list)),
         };
         out.add(&NAV_ENTRIES, entry)
     }
@@ -287,17 +307,14 @@ fn tree(entries: &BTreeMap<String, Entry>) -> Tree {
         })
         .collect::<Vec<_>>();
     let root = Section::build(&pages);
-    let listed = root.index.filter(|home| {
-        entries
-            .get(home.source)
-            .and_then(|entry| entry.children.as_ref())
-            .is_some_and(|children| !children.is_empty())
-    });
-    let items = match listed {
+    let home = root
+        .index
+        .filter(|home| !listed(entries, home.source).is_empty());
+    let items = match home {
         Some(home) => {
             let by_source: BTreeMap<&str, &Page> = pages.iter().map(|p| (p.source, p)).collect();
             let mut seen = BTreeSet::from([home.source]);
-            listed_items(home.source, entries, &by_source, &mut seen)
+            listed_items(listed(entries, home.source), entries, &by_source, &mut seen)
         }
         None => root.items(),
     };
@@ -450,32 +467,65 @@ impl<'a> Section<'a> {
     }
 }
 
-/// The items of the pages `parent` lists in `nav_children`, each with the
-/// pages it lists below it. A page is listed once, where it is first
-/// named.
+/// The entries of `list`, the `nav_children` of the page `from`, with
+/// source paths. An entry that is neither a path nor a group is left out.
+fn children(from: &str, list: &[Value]) -> Vec<Child> {
+    list.iter()
+        .filter_map(|entry| match entry {
+            Value::String(path) => Some(Child::Page(absolute(from, path))),
+            entry => Some(Child::Group {
+                title: entry.get("title")?.as_str()?.to_owned(),
+                children: children(from, entry.get("children")?.as_array()?),
+            }),
+        })
+        .collect()
+}
+
+/// The items of the entries `children`, each page with those it lists
+/// below it. A page is listed once, where it is first named, and a group
+/// without items not at all.
 fn listed_items<'a>(
-    parent: &str,
+    children: &[Child],
     entries: &'a BTreeMap<String, Entry>,
     pages: &BTreeMap<&'a str, &Page<'a>>,
     seen: &mut BTreeSet<&'a str>,
 ) -> Vec<Item> {
     let mut items = Vec::new();
-    let children = entries
-        .get(parent)
-        .and_then(|entry| entry.children.as_deref())
-        .unwrap_or_default();
     for child in children {
-        let Some((&source, page)) = pages.get_key_value(child.as_str()) else {
-            continue;
-        };
-        if !seen.insert(source) {
-            continue;
+        match child {
+            Child::Page(path) => {
+                let Some((&source, page)) = pages.get_key_value(path.as_str()) else {
+                    continue;
+                };
+                if !seen.insert(source) {
+                    continue;
+                }
+                let mut item = page.item();
+                item.children = listed_items(listed(entries, source), entries, pages, seen);
+                items.push(item);
+            }
+            Child::Group { title, children } => {
+                let children = listed_items(children, entries, pages, seen);
+                if !children.is_empty() {
+                    items.push(Item {
+                        title: title.clone(),
+                        source: None,
+                        section: false,
+                        children,
+                    });
+                }
+            }
         }
-        let mut item = page.item();
-        item.children = listed_items(source, entries, pages, seen);
-        items.push(item);
     }
     items
+}
+
+/// What the page `source` lists below it.
+fn listed<'a>(entries: &'a BTreeMap<String, Entry>, source: &str) -> &'a [Child] {
+    entries
+        .get(source)
+        .and_then(|entry| entry.children.as_deref())
+        .unwrap_or_default()
 }
 
 /// `path` as a source path: relative to the page `from`, or to the source
@@ -579,7 +629,7 @@ mod tests {
                 "title": { "optional": "string" },
                 "order": { "optional": "float" },
                 "exclude": "boolean",
-                "children": { "optional": { "list": "string" } },
+                "children": { "optional": { "list": "any" } },
             } },
         } });
         let headings = json!({ "collection": { "name": "nav-headings", "shape": "string" } });
@@ -734,6 +784,120 @@ mod tests {
         );
         assert_eq!(deep.metadata["nav"]["prev"]["title"], "Intro");
         assert_eq!(deep.metadata["nav"]["next"]["title"], "About");
+    }
+
+    /// `nav` as page `at` of `docs` gets it, and its outline.
+    async fn seen_from(at: usize, docs: Vec<Document>) -> (Value, Vec<String>) {
+        let out = testing::run_hooks_in(
+            &plugin(),
+            &testing::context(&lsdocs_plugin_sdk::Setup::default()),
+            docs,
+        )
+        .await
+        .unwrap();
+        let nav = out[at].0.metadata["nav"].clone();
+        let mut lines = Vec::new();
+        outline(&nav["items"], 0, &mut lines);
+        (nav, lines)
+    }
+
+    #[tokio::test]
+    async fn groups_title_the_pages_they_list() {
+        let docs = vec![
+            doc(
+                "index.md",
+                "Home",
+                json!({"nav_children": [
+                    "about.md",
+                    {"title": "Guide", "children": [
+                        "guide/a.md",
+                        {"title": "More", "children": ["guide/b.md"]},
+                    ]},
+                ]}),
+            ),
+            doc("about.md", "About", json!({})),
+            doc("guide/a.md", "A", json!({})),
+            doc("guide/b.md", "B", json!({})),
+        ];
+        let (nav, lines) = seen_from(3, docs).await;
+        assert_eq!(
+            lines,
+            [
+                "Home(../index.md)",
+                "About(../about.md)",
+                "Guide+",
+                "  A(a.md)",
+                "  More+",
+                "    B(b.md)*",
+            ]
+        );
+        assert_eq!(nav["prev"]["url"], "a.md");
+        assert_eq!(nav["next"], Value::Null);
+        assert_eq!(nav["items"][2].get("source"), None);
+    }
+
+    #[tokio::test]
+    async fn a_page_is_listed_once_in_groups_or_not() {
+        let docs = vec![
+            doc(
+                "index.md",
+                "Home",
+                json!({"nav_children": [
+                    "a.md",
+                    {"title": "G", "children": ["a.md"]},
+                    {"title": "H", "children": ["missing.md"]},
+                ]}),
+            ),
+            doc("a.md", "A", json!({})),
+        ];
+        assert_eq!(titles(docs).await, ["Home(index.md)*", "A(a.md)"]);
+    }
+
+    #[tokio::test]
+    async fn entries_that_are_neither_are_ignored() {
+        let docs = vec![
+            doc(
+                "index.md",
+                "Home",
+                json!({"nav_children": [
+                    1,
+                    {"title": "No children"},
+                    {"children": ["a.md"]},
+                    {"title": 2, "children": ["a.md"]},
+                    "b.md",
+                ]}),
+            ),
+            doc("a.md", "A", json!({})),
+            doc("b.md", "B", json!({})),
+        ];
+        assert_eq!(titles(docs).await, ["Home(index.md)*", "B(b.md)"]);
+    }
+
+    #[tokio::test]
+    async fn a_group_on_a_page_below() {
+        let docs = vec![
+            doc(
+                "index.md",
+                "Home",
+                json!({"nav_children": ["guide/index.md"]}),
+            ),
+            doc(
+                "guide/index.md",
+                "Guide",
+                // Relative to the page that has the group.
+                json!({"nav_children": [{"title": "Start", "children": ["a.md"]}]}),
+            ),
+            doc("guide/a.md", "A", json!({})),
+        ];
+        assert_eq!(
+            titles(docs).await,
+            [
+                "Home(index.md)*",
+                "Guide(guide/index.md)",
+                "  Start",
+                "    A(guide/a.md)",
+            ]
+        );
     }
 
     /// The titles in the navigation, as seen from the first page.
